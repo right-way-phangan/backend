@@ -48,6 +48,26 @@ const CLIENT_ACK =
   "Спасибо! Сообщение получено — ответим здесь же.\n\n" +
   "Thanks! We've got your message and will reply right here.";
 
+// --- Аренда: RW её не ведёт → отправляем на SabaiStay ------------------------
+const SABAI_URL = "https://sabaistay.com/?utm_source=rightwaygroup.co&utm_medium=referral&utm_campaign=telegram";
+
+const RENTAL_REPLY =
+  "🏠 Right Way handles sales only — we don't do rentals. For monthly rentals on Koh Phangan " +
+  `we recommend SabaiStay: listings from Facebook groups and Telegram channels in one place, ${SABAI_URL}\n` +
+  "If you're also thinking about buying, write here — a real person will reply.\n\n" +
+  "🏠 Right Way занимается только продажей, арендой — нет. Для помесячной аренды на Пангане " +
+  `рекомендуем SabaiStay: объявления из Facebook-групп и Telegram-каналов в одном месте, ${SABAI_URL}\n` +
+  "Если думаете и о покупке — пишите сюда, ответит живой человек.";
+
+// «Аренда земли / leasehold / доходность / купить» — это про покупку, не про жильё.
+const NOT_RENTAL = /leasehold|лизхолд|lease ?hold|yield|roi\b|invest|инвест|доходн|окупа|купить|покуп|продаж|продат|\bbuy|purchas|\bsell|аренд\w* земл|земл\w* в аренд|เช่าที่ดิน|ผลตอบแทน|ซื้อ|ลงทุน/i;
+const RENTAL = /\brent(?!al yield)|\bto let\b|снять|сниму|снимем|снимать|арендовать|арендую|аренд\w*\s+(жиль|дом|вилл|квартир|комнат|бунгало|кондо|на\s+(месяц|сезон|зиму|полгода|год)|помесячн)|посуточн|помесячн|ห้องเช่า|บ้านเช่า|ให้เช่า|เช่ารายเดือน|เช่าบ้าน|เช่าห้อง|หาที่พัก/i;
+
+/** Человек ищет жильё в аренду (а не покупает leasehold и не считает доходность). */
+export function isRentalRequest(text: string): boolean {
+  return RENTAL.test(text) && !NOT_RENTAL.test(text);
+}
+
 // --- AI concierge (Grok / xAI) ----------------------------------------------
 // Enabled when GROK_API_KEY is set and CONTACT_AI_ENABLED !== "0". Otherwise the
 // bot stays a pure forwarder (greeting/ack), exactly as before.
@@ -97,6 +117,7 @@ const COMMANDS: Record<string, string> = {
   "/listings": `Our current listings with photos, map and filters: ${SITE}/listings 🏝️`,
   "/site": `Right Way Phangan: ${SITE}`,
   "/calculator": `Estimate rental yield / ROI here: ${SITE}/calculator 📊`,
+  "/rent": RENTAL_REPLY,
   "/contact": `Email hello@rightwaygroup.co · Telegram channel https://t.me/rightwayphangan · WhatsApp https://wa.me/66843627784`,
 };
 
@@ -290,6 +311,7 @@ export async function handleContactUpdate(
     .from(contactThreads)
     .where(eq(contactThreads.clientChatId, msg.chat.id));
   const firstContact = history.length === 0;
+  const rental = isRentalRequest(text);
   const cutoff = new Date(Date.now() - FLOOD_WINDOW_MS);
   const recent = history.filter((h) => h.createdAt > cutoff).length;
   if (recent >= FLOOD_MAX) return; // silently drop floods; owner already alerted by earlier msgs
@@ -307,6 +329,7 @@ export async function handleContactUpdate(
   const header =
     `📩 *Новый контакт с сайта*\n` +
     `От: ${escMd(fullName(msg.from))} (${escMd(uname)}, id \`${msg.from.id}\`)${firstContact ? " · 🆕 лид заведён" : ""}\n` +
+    (rental ? `🏠 Похоже на аренду — клиенту ушла ссылка на SabaiStay\n` : "") +
     `↩️ Ответь reply на это или следующее сообщение.`;
 
   let delivered = true;
@@ -343,7 +366,7 @@ export async function handleContactUpdate(
   // row), the AI stays silent and we fall back to the static ack. The owner
   // always gets a copy of the AI reply (🔥 when it flags a hot lead).
   let ai: { reply: string; handoff: boolean } | null = null;
-  if (AI_ENABLED && text) {
+  if (AI_ENABLED && text && !rental) {
    try {
     const ownerRow = await db
       .select({ id: contactMessages.id })
@@ -391,7 +414,10 @@ export async function handleContactUpdate(
   // Ответ ассистента — самостоятельная ценность для клиента и уходит всегда;
   // а вот «сообщение получено» обещает передачу человеку, поэтому при провале
   // пересылки заменяется запасным каналом связи.
-  const clientText = ai
+  // Аренда — самостоятельный ответ (ссылка на SabaiStay), он полезен и без пересылки.
+  const clientText = rental
+    ? RENTAL_REPLY
+    : ai
     ? ai.reply
     : delivered
       ? firstContact
@@ -401,7 +427,7 @@ export async function handleContactUpdate(
   await tg(cfg, "sendMessage", {
     chat_id: msg.chat.id,
     text: clientText,
-    parse_mode: !ai && firstContact && delivered ? "Markdown" : undefined,
+    parse_mode: !rental && !ai && firstContact && delivered ? "Markdown" : undefined,
     disable_web_page_preview: true,
   }).catch(() => {});
 }
